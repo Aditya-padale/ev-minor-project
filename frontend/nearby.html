@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>VOLTA &middot; Nearest EV Chargers Map</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Unbounded:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="vendor/leaflet.css" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+<div class="grain"></div>
+
+<header class="topbar">
+  <div class="brand">
+    <span class="brand-bolt">&#9889;</span>
+    <span class="brand-name">VOLTA</span>
+    <span class="brand-tag">nearest charger map</span>
+  </div>
+  <nav class="topnav" aria-label="Primary navigation">
+    <a class="nav-link" href="/">Charge Predictor</a>
+    <a class="nav-link active" href="/nearby">Nearest Chargers Map</a>
+  </nav>
+  <div class="topbar-right">
+    <span class="pulse-dot" id="statusDot"></span>
+    <span id="statusText">connecting&hellip;</span>
+  </div>
+</header>
+
+<main class="nearby-page-layout">
+
+  <!-- LEFT: BATTERY & GPS CONTROLS -->
+  <section class="panel nearby-sidebar">
+    <div class="eyebrow">GPS + Current Battery % &middot; Offline OSM Registry</div>
+    <h1>Find nearest<br><span class="accent">charging stations.</span></h1>
+    <p class="lede">Uses your real device GPS and current battery percentage to plot reachable OpenStreetMap charging locations directly on the map &mdash; free, no API keys, no mock data.</p>
+
+    <button type="button" class="gps-btn full-width" id="gpsLocateBtn">
+      <span>Use My GPS Location</span>
+      <span>&#9678;</span>
+    </button>
+
+    <div class="field-group-space">
+      <div class="field">
+        <label for="vehicleType">Vehicle type</label>
+        <select id="vehicleType"></select>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="batteryCapacity">Battery capacity <span class="unit">kWh</span></label>
+          <input type="number" id="batteryCapacity" min="1" max="250" step="0.1" value="45" />
+        </div>
+        <div class="field">
+          <label for="startSoc">Current charge <span class="unit">%</span></label>
+          <input type="number" id="startSoc" min="0" max="100" step="1" value="20" />
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="startSocSlider">Adjust current battery % <span class="unit">(live map update)</span></label>
+        <input type="range" id="startSocSlider" min="0" max="100" step="1" value="20" />
+        <div class="range-readout"><span id="socSliderReadout">20%</span></div>
+      </div>
+
+      <div class="field-row">
+        <div class="field">
+          <label for="evEfficiency">Efficiency <span class="unit">km/kWh</span></label>
+          <input type="number" id="evEfficiency" min="0.5" max="100" step="0.1" value="6.8" />
+        </div>
+        <div class="field">
+          <label for="reserveSoc">Reserve buffer <span class="unit">%</span></label>
+          <input type="number" id="reserveSoc" min="0" max="50" step="1" value="5" />
+        </div>
+      </div>
+
+      <label class="check-field nearby-check">
+        <input type="checkbox" id="reachableOnlyCheck" />
+        Only show reachable on current battery
+      </label>
+    </div>
+
+    <details class="manual-gps-box">
+      <summary>Manual GPS coordinates (if browser blocks GPS)</summary>
+      <div class="manual-gps-stack">
+        <div class="field-row">
+          <div class="field compact-field">
+            <label for="manualLat">Latitude</label>
+            <input type="number" id="manualLat" min="-90" max="90" step="0.000001" placeholder="-90 to 90" />
+          </div>
+          <div class="field compact-field">
+            <label for="manualLon">Longitude</label>
+            <input type="number" id="manualLon" min="-180" max="180" step="0.000001" placeholder="-180 to 180" />
+          </div>
+        </div>
+        <button type="button" class="secondary-btn full-width" id="manualSearchBtn">Find Nearest Stations</button>
+      </div>
+    </details>
+
+    <div class="gps-status" id="gpsStatus">Showing all real OpenStreetMap stations in India. Click <strong>Use My GPS Location</strong> to calculate reachable stations for your battery %.</div>
+  </section>
+
+  <!-- RIGHT: INTERACTIVE MAP + RESULTS -->
+  <section class="panel nearby-map-panel">
+
+    <div class="nearby-stats" id="nearbyStats">
+      <div class="stat-card">
+        <div class="stat-label">Current battery</div>
+        <div class="stat-value" id="nearStatSoc">20%</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Safe range (with reserve)</div>
+        <div class="stat-value" id="nearStatSafeRange">&mdash;</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Max range (to 0%)</div>
+        <div class="stat-value" id="nearStatMaxRange">&mdash;</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Reachable stations</div>
+        <div class="stat-value" id="nearStatReachable">&mdash;</div>
+      </div>
+    </div>
+
+    <div class="nearby-alert" id="nearbyAlert" hidden></div>
+
+    <div class="map-toolbar">
+      <div class="map-legend">
+        <span><i class="dot you"></i> Your GPS</span>
+        <span><i class="dot ok"></i> Reachable</span>
+        <span><i class="dot warn"></i> Low reserve</span>
+        <span><i class="dot out"></i> Out of range</span>
+        <span><i class="dot all"></i> Mapped station</span>
+      </div>
+      <div class="map-toolbar-actions">
+        <button type="button" class="station-link" id="toggleMapThemeBtn">Street Light / Dark</button>
+        <button type="button" class="station-link" id="recenterMapBtn" hidden>Recenter GPS</button>
+      </div>
+    </div>
+
+    <div class="charger-map-wrap dark-tiles" id="chargerMapWrap">
+      <div id="chargerMap" class="charger-map" aria-label="Interactive map of EV charging stations"></div>
+    </div>
+
+    <div class="nearby-list-header">
+      <div class="eyebrow" id="listHeaderLabel">Nearest stations from your GPS</div>
+      <span class="gps-dataset-pill" id="datasetBadge">Loading stations&hellip;</span>
+    </div>
+    <div class="nearby-list" id="nearbyList">
+      <div class="station-card">
+        <div class="station-meta">Click <strong>Use My GPS Location</strong> on the left to rank the nearest real charging stations by distance, arrival battery %, and reachability. You can also zoom and click any station pin directly on the map above.</div>
+      </div>
+    </div>
+
+  </section>
+
+</main>
+
+<footer class="footer">
+  <span>EV Charging Time Prediction &amp; Optimization</span>
+  <span class="footer-dim">Minor Project &middot; Dept. of Electrical Engineering, ADCET Ashta</span>
+</footer>
+
+<script src="vendor/leaflet.js"></script>
+<script src="nearby.js"></script>
+</body>
+</html>
