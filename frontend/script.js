@@ -18,9 +18,57 @@ const errorMsg = el("errorMsg");
 const resultEmpty = el("resultEmpty");
 const resultContent = el("resultContent");
 
+const STORAGE_STATE_KEY = "volta_vehicle_state";
+const STORAGE_CHARGER_KEY = "volta_selected_charger_kw";
+
 let CHARGER_PRESETS = {};
 let lastPayload = null;
 let lastResult = null;
+
+function persistPredictorState() {
+  try {
+    localStorage.setItem(
+      STORAGE_STATE_KEY,
+      JSON.stringify({
+        vehicle_type: vehicleTypeSel.value,
+        battery_capacity_kwh: parseFloat(el("batteryCapacity").value),
+        start_soc_percent: parseFloat(el("startSoc").value),
+        target_soc_percent: parseFloat(el("targetSoc").value),
+        ambient_temp_c: parseFloat(ambientTemp.value),
+      })
+    );
+  } catch (_) {}
+}
+
+function restorePredictorState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_STATE_KEY);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (saved.vehicle_type) vehicleTypeSel.value = saved.vehicle_type;
+      if (saved.battery_capacity_kwh) el("batteryCapacity").value = saved.battery_capacity_kwh;
+      if (typeof saved.start_soc_percent === "number" && !Number.isNaN(saved.start_soc_percent)) {
+        el("startSoc").value = saved.start_soc_percent;
+      }
+      if (typeof saved.target_soc_percent === "number" && !Number.isNaN(saved.target_soc_percent)) {
+        el("targetSoc").value = saved.target_soc_percent;
+      }
+      if (typeof saved.ambient_temp_c === "number" && !Number.isNaN(saved.ambient_temp_c)) {
+        ambientTemp.value = saved.ambient_temp_c;
+        tempReadout.textContent = `${saved.ambient_temp_c}\u00b0C`;
+      }
+    }
+    const chosenKw = localStorage.getItem(STORAGE_CHARGER_KEY);
+    if (chosenKw) {
+      localStorage.removeItem(STORAGE_CHARGER_KEY);
+      const kwNum = parseFloat(chosenKw);
+      if (!Number.isNaN(kwNum)) {
+        chargerPresetSel.value = "__custom__";
+        chargerKwInput.value = kwNum;
+      }
+    }
+  } catch (_) {}
+}
 
 // ---------------------------------------------------------------- init ---
 async function init() {
@@ -51,6 +99,7 @@ async function init() {
     chargerPresetSel.value = "DC Fast (30 kW)";
     chargerKwInput.value = CHARGER_PRESETS["DC Fast (30 kW)"];
 
+    restorePredictorState();
     setStatus(true);
   } catch (e) {
     setStatus(false);
@@ -292,4 +341,17 @@ el("scheduleBtn").addEventListener("click", async () => {
     result.hidden = false;
     result.textContent = error.message;
   }
+});
+
+// Sync vehicle & battery state across pages (to /nearby map)
+["vehicleType", "batteryCapacity", "startSoc", "targetSoc", "ambientTemp"].forEach((id) => {
+  const node = el(id);
+  if (node) {
+    node.addEventListener("input", persistPredictorState);
+    node.addEventListener("change", persistPredictorState);
+  }
+});
+
+document.querySelectorAll('a[href="/nearby"]').forEach((link) => {
+  link.addEventListener("click", persistPredictorState);
 });

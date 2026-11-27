@@ -19,6 +19,10 @@
     <span class="brand-name">VOLTA</span>
     <span class="brand-tag">charge time predictor</span>
   </div>
+  <nav class="topnav" aria-label="Primary navigation">
+    <a class="nav-link active" href="/">Charge Predictor</a>
+    <a class="nav-link" href="/nearby">Nearest Chargers Map</a>
+  </nav>
   <div class="topbar-right">
     <span class="pulse-dot" id="statusDot"></span>
     <span id="statusText">connecting…</span>
@@ -98,6 +102,10 @@
         <span>Predict Charging Time</span>
         <span class="btn-bolt">&#9889;</span>
       </button>
+      <a href="/nearby" class="nearby-cta-link" id="openNearbyLink">
+        <span>Find Nearest Chargers on Map</span>
+        <span>&#8594;</span>
+      </a>
       <p class="error-msg" id="errorMsg"></p>
     </form>
   </section>
