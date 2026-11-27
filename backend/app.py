@@ -8,8 +8,9 @@ Endpoints
 ---------
 GET  /api/health              -> service + model status
 GET  /api/meta                -> vehicle types, charger presets, model metrics
-POST /api/predict              -> {predicted_minutes, breakdown, suggestions}
-POST /api/fleet-schedule       -> deadline-aware multi-vehicle schedule
+POST /api/predict             -> {predicted_minutes, breakdown, suggestions}
+POST /api/fleet-schedule      -> deadline-aware multi-vehicle schedule
+POST /api/nearest-chargers    -> GPS + battery-% nearest real charging stations
 """
 
 import json
@@ -21,6 +22,8 @@ import pandas as pd
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
+from stations import DEFAULT_EFFICIENCY_KM_PER_KWH, find_nearest_stations, load_stations
+
 HERE = Path(__file__).resolve().parent
 MODEL_PATH = HERE / "model" / "ev_charging_model.pkl"
 METRICS_PATH = HERE / "model" / "metrics.json"
@@ -31,6 +34,7 @@ CORS(app)
 
 _bundle = None
 _metrics = None
+_stations = load_stations()
 
 
 def load_model():
@@ -396,6 +400,8 @@ def meta():
     return jsonify({
         "vehicle_types": VEHICLE_TYPES,
         "charger_presets": CHARGER_PRESETS,
+        "default_efficiencies_km_per_kwh": DEFAULT_EFFICIENCY_KM_PER_KWH,
+        "station_count": len(_stations),
         "metrics": _metrics,
     })
 
@@ -519,6 +525,77 @@ def fleet_schedule():
     })
 
 
+@app.post("/api/nearest-chargers")
+def nearest_chargers():
+    """Find nearest real OSM charging stations based on GPS and current battery %."""
+    data = request.get_json(force=True, silent=True) or {}
+    try:
+        latitude = _validate_number(data, "latitude", None, -90, 90)
+        longitude = _validate_number(data, "longitude", None, -180, 180)
+        vehicle_type = str(data.get("vehicle_type", "Sedan"))
+        if vehicle_type not in VEHICLE_TYPES:
+            raise ValueError(f"vehicle_type must be one of {VEHICLE_TYPES}")
+        capacity = _validate_number(data, "battery_capacity_kwh", 45, 0.1, 250)
+        current_soc = _validate_number(data, "start_soc_percent", None, 0, 100)
+        eff_raw = data.get("efficiency_km_per_kwh")
+        efficiency = (
+            _validate_number(data, "efficiency_km_per_kwh", None, 0.5, 100)
+            if eff_raw not in (None, "")
+            else None
+        )
+        reserve_soc = _validate_number(data, "reserve_soc_percent", 5, 0, 50)
+        limit = int(_validate_number(data, "limit", 8, 1, 20))
+        reachable_only = bool(data.get("reachable_only", False))
+        target_raw = data.get("target_soc_percent")
+        target_soc = (
+            _validate_number(data, "target_soc_percent", None, 1, 100)
+            if target_raw not in (None, "")
+            else None
+        )
+        ambient_temp = _validate_number(data, "ambient_temp_c", 28, -30, 55)
+    except (TypeError, ValueError) as error:
+        return jsonify({"error": str(error) or "Invalid GPS or battery parameters."}), 400
+
+    result = find_nearest_stations(
+        stations=_stations,
+        latitude=latitude,
+        longitude=longitude,
+        vehicle_type=vehicle_type,
+        battery_capacity_kwh=capacity,
+        current_soc_percent=current_soc,
+        efficiency_km_per_kwh=efficiency,
+        reserve_soc_percent=reserve_soc,
+        limit=limit,
+        reachable_only=reachable_only,
+    )
+
+    if _bundle is not None and target_soc is not None:
+        for station in result["stations"]:
+            power_kw = station.get("max_power_kw")
+            arrival_soc = max(0.0, station["est_arrival_soc_percent"])
+            if power_kw and station["reachability"] != "OUT_OF_RANGE" and arrival_soc < target_soc:
+                try:
+                    minutes, _ = _model_minutes({
+                        "vehicle_type": vehicle_type,
+                        "battery_capacity_kwh": capacity,
+                        "start_soc_percent": arrival_soc,
+                        "target_soc_percent": target_soc,
+                        "charger_power_kw": float(power_kw),
+                        "ambient_temp_c": ambient_temp,
+                        "energy_needed_kwh": capacity * (target_soc - arrival_soc) / 100.0,
+                    })
+                    station["estimated_charge_minutes"] = round(minutes, 1)
+                    station["estimated_charge_label"] = _fmt_hm(minutes)
+                except Exception:
+                    station["estimated_charge_minutes"] = None
+                    station["estimated_charge_label"] = None
+            else:
+                station["estimated_charge_minutes"] = None
+                station["estimated_charge_label"] = None
+
+    return jsonify(result)
+
+
 def _fmt_hm(minutes: float) -> str:
     h = int(minutes // 60)
     m = int(round(minutes % 60))
@@ -531,6 +608,34 @@ def _fmt_hm(minutes: float) -> str:
 @app.get("/")
 def index():
     return send_from_directory(FRONTEND_DIR, "index.html")
+
+
+@app.get("/nearby")
+def nearby_page():
+    return send_from_directory(FRONTEND_DIR, "nearby.html")
+
+
+@app.get("/api/stations")
+def all_stations():
+    """Return deduplicated real OpenStreetMap stations for map overview."""
+    from stations import _merge_colocated
+    sites = _merge_colocated(_stations)
+    return jsonify({
+        "count": len(sites),
+        "source": "OpenStreetMap (ODbL) local CSV — India",
+        "stations": [
+            {
+                "osm_id": s["osm_id"],
+                "name": s["name"],
+                "operator": s["operator"],
+                "latitude": s["latitude"],
+                "longitude": s["longitude"],
+                "max_power_kw": s["max_power_kw"],
+                "connectors": s["connectors"],
+            }
+            for s in sites
+        ],
+    })
 
 
 @app.get("/<path:path>")
